@@ -135,27 +135,29 @@ class FinanceRAGService:
 
     # ── PDF extraction ────────────────────────────────────────────────────────
 
+
     def _extract_text(self, pdf_path: Path) -> tuple[list[Document], int]:
         """
         Extract pages from a PDF using pdfplumber.
         Returns (list[Document], page_count).
+        ChromaDB requires all metadata values to be str | int | float | bool —
+        we normalise everything to str to be safe.
         """
         docs: list[Document] = []
         try:
             with pdfplumber.open(pdf_path) as pdf:
                 page_count = len(pdf.pages)
                 for page_num, page in enumerate(pdf.pages, start=1):
-                    text = page.extract_text() or ""
-                    text = text.strip()
+                    text = (page.extract_text() or "").strip()
                     if not text:
                         continue
                     docs.append(
                         Document(
                             page_content=text,
                             metadata={
-                                "source_file": pdf_path.name,
-                                "page": page_num,
-                                "file_path": str(pdf_path),
+                                "source_file": str(pdf_path.name),
+                                "page":        str(page_num),      # str — chroma safe
+                                "file_path":   str(pdf_path),
                             },
                         )
                     )
@@ -175,6 +177,7 @@ class FinanceRAGService:
                 "It may be a scanned image PDF (OCR not supported)."
             )
         return docs, page_count
+  
 
     # ── Chunking ──────────────────────────────────────────────────────────────
 
@@ -186,7 +189,7 @@ class FinanceRAGService:
         )
         chunks = splitter.split_documents(docs)
         for i, chunk in enumerate(chunks):
-            chunk.metadata["chunk_index"] = i
+            chunk.metadata["chunk_index"] = str(i)  # str for chroma safety
         logger.debug("Split %d pages into %d chunks", len(docs), len(chunks))
         return chunks
 

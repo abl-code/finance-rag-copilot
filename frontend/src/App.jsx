@@ -1,3 +1,5 @@
+// frontend/src/App.jsx
+
 import { useState, useRef, useEffect, useCallback } from "react";
 import "./App.css";
 
@@ -13,9 +15,9 @@ import { useToast }     from "./hooks/useToast";
 import { api }          from "./services/api";
 
 export default function App() {
-  const [messages, setMessages]             = useState([]);
-  const [inputValue, setInputValue]         = useState("");
-  const [isThinking, setIsThinking]         = useState(false);
+  const [messages,       setMessages]       = useState([]);
+  const [inputValue,     setInputValue]     = useState("");
+  const [isThinking,     setIsThinking]     = useState(false);
   const [conversationId, setConversationId] = useState(null);
 
   const bottomRef = useRef(null);
@@ -23,20 +25,26 @@ export default function App() {
   const toast     = useToast();
   const docs      = useDocuments();
 
+  // Auto-scroll chat to bottom
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isThinking]);
 
-  // ── Send ────────────────────────────────────────────────────────────────────
+  // ── Send question ───────────────────────────────────────────────────────────
   const sendQuestion = useCallback(
     async (question) => {
-      const q = (question ?? inputValue).trim();
+      const q = (typeof question === "string" ? question : inputValue).trim();
       if (!q || isThinking) return;
 
       setInputValue("");
       setMessages((prev) => [
         ...prev,
-        { id: Date.now(), role: "user", content: q, timestamp: new Date().toISOString() },
+        {
+          id:        Date.now(),
+          role:      "user",
+          content:   q,
+          timestamp: new Date().toISOString(),
+        },
       ]);
       setIsThinking(true);
 
@@ -46,16 +54,17 @@ export default function App() {
         setMessages((prev) => [
           ...prev,
           {
-            id: Date.now() + 1,
-            role: "assistant",
-            content: res.answer,
-            sources: res.sources ?? [],
-            confidence: res.confidence,
-            timestamp: res.timestamp ?? new Date().toISOString(),
+            id:         Date.now() + 1,
+            role:       "assistant",
+            content:    res.answer,
+            sources:    res.sources ?? [],
+            confidence: res.confidence ?? "medium",
+            timestamp:  res.timestamp ?? new Date().toISOString(),
           },
         ]);
       } catch (err) {
         toast.error(err.message ?? "Failed to get answer. Is Ollama running?");
+        // Remove the orphaned user bubble
         setMessages((prev) => prev.slice(0, -1));
       } finally {
         setIsThinking(false);
@@ -64,14 +73,29 @@ export default function App() {
     [inputValue, isThinking, conversationId, toast]
   );
 
-  // ── Upload ──────────────────────────────────────────────────────────────────
+  // ── Upload handler ──────────────────────────────────────────────────────────
   const handleUpload = useCallback(
     async (file) => {
+      // Defensive: confirm the hook exported upload correctly
+      if (typeof docs.upload !== "function") {
+        toast.error("Upload function not available — please refresh the page.");
+        return;
+      }
+
       try {
-        const result = await docs.upload(file);
-        toast.success(
-          `"${result.document.filename}" indexed — ${result.document.pages} pages, ${result.document.chunks} chunks`
-        );
+        const response = await docs.upload(file);
+
+        // Backend returns: { document: { filename, pages, chunks, ... }, message }
+        const doc = response?.document;
+
+        if (doc) {
+          toast.success(
+            `"${doc.filename}" indexed — ${doc.pages} page${doc.pages !== 1 ? "s" : ""}, ${doc.chunks} chunks`
+          );
+        } else {
+          // Fallback: upload worked but response shape was unexpected
+          toast.success("File uploaded and indexed successfully.");
+        }
       } catch (err) {
         toast.error(`Upload failed: ${err.message}`);
       }
@@ -79,9 +103,13 @@ export default function App() {
     [docs, toast]
   );
 
-  // ── Delete ──────────────────────────────────────────────────────────────────
+  // ── Delete handler ──────────────────────────────────────────────────────────
   const handleDelete = useCallback(
     async (docId) => {
+      if (typeof docs.remove !== "function") {
+        toast.error("Delete function not available — please refresh the page.");
+        return;
+      }
       try {
         await docs.remove(docId);
         toast.info("Document removed.");
@@ -92,10 +120,20 @@ export default function App() {
     [docs, toast]
   );
 
-  const clearChat = () => { setMessages([]); setConversationId(null); };
+  // ── Clear chat ──────────────────────────────────────────────────────────────
+  const clearChat = useCallback(() => {
+    setMessages([]);
+    setConversationId(null);
+  }, []);
+
+  // ── Derived state ───────────────────────────────────────────────────────────
+  const userMsgCount = messages.filter((m) => m.role === "user").length;
+  const showWelcome  = messages.length === 0;
 
   return (
     <div className="app">
+
+      {/* ── Sidebar ── */}
       <Sidebar
         documents={docs.documents}
         loading={docs.loading}
@@ -106,19 +144,22 @@ export default function App() {
         health={health}
       />
 
+      {/* ── Main panel ── */}
       <div className="main">
+
+        {/* Top bar */}
         <div className="topbar">
           <span className="topbar-title">
             {messages.length > 0
-              ? `${messages.filter((m) => m.role === "user").length} question${messages.filter((m) => m.role === "user").length !== 1 ? "s" : ""} · ${docs.documents.length} doc${docs.documents.length !== 1 ? "s" : ""}`
+              ? `${userMsgCount} question${userMsgCount !== 1 ? "s" : ""} · ${docs.documents.length} doc${docs.documents.length !== 1 ? "s" : ""}`
               : "Finance Analysis Chat"}
           </span>
           <div className="topbar-badges">
-            {health && (
-              <>
-                <span className="badge accent">{health.ollama_embed_model}</span>
-                <span className="badge accent">{health.ollama_llm_model}</span>
-              </>
+            {health?.ollama_embed_model && (
+              <span className="badge accent">{health.ollama_embed_model}</span>
+            )}
+            {health?.ollama_llm_model && (
+              <span className="badge accent">{health.ollama_llm_model}</span>
             )}
             {messages.length > 0 && (
               <button className="badge" style={{ cursor: "pointer" }} onClick={clearChat}>
@@ -128,8 +169,9 @@ export default function App() {
           </div>
         </div>
 
+        {/* Chat area */}
         <div className="chat-area">
-          {messages.length === 0 ? (
+          {showWelcome ? (
             <WelcomeScreen
               hasDocuments={docs.documents.length > 0}
               onQuestion={sendQuestion}
@@ -137,10 +179,12 @@ export default function App() {
           ) : (
             messages.map((msg) => <Message key={msg.id} msg={msg} />)
           )}
+
           {isThinking && <TypingIndicator />}
           <div ref={bottomRef} />
         </div>
 
+        {/* Input */}
         <ChatInput
           value={inputValue}
           onChange={setInputValue}
@@ -149,6 +193,7 @@ export default function App() {
         />
       </div>
 
+      {/* Toasts */}
       <Toast toasts={toast.toasts} remove={toast.remove} />
     </div>
   );
