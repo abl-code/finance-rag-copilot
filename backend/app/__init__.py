@@ -1,0 +1,1 @@
+# Finance RAG Copilot — backend package

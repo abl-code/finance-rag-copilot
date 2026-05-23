@@ -1,0 +1,33 @@
+# Web Framework
+fastapi==0.111.0
+uvicorn[standard]==0.30.1
+python-multipart==0.0.9
+
+# Pydantic & Settings
+pydantic==2.7.1
+pydantic-settings==2.3.0
+
+# LangChain Core
+langchain==0.2.6
+langchain-community==0.2.6
+langchain-core==0.2.10
+
+# Ollama Integration
+langchain-ollama==0.1.1
+ollama==0.2.1
+
+# Vector Store
+chromadb==0.5.3
+
+# PDF Processing
+pypdf==4.2.0
+pdfplumber==0.11.1
+
+
+# Text Processing
+tiktoken==0.7.0
+
+# Utilities
+python-dotenv==1.0.1
+aiofiles==23.2.1
+httpx==0.27.0
