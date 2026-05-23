@@ -1,0 +1,31 @@
+# Python virtual envs
+venv/
+.venv/
+backend/venv/
+frontend/venv/
+
+# Node
+node_modules/
+frontend/node_modules/
+
+# ChromaDB
+backend/data/chroma_db/
+
+# Uploads
+backend/uploads/
+
+# PDFs
+*.pdf
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Environment
+.env
+
+# Logs
+logs/
+
+# Vite
+dist/
