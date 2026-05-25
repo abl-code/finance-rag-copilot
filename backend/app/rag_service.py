@@ -185,11 +185,11 @@ class FinanceRAGService:
         splitter = RecursiveCharacterTextSplitter(
             chunk_size=self.settings.chunk_size,
             chunk_overlap=self.settings.chunk_overlap,
-            separators=["\n\n", "\n", ". ", " ", ""],
+            separators=["\n\n", "\n","  ", ""],
         )
         chunks = splitter.split_documents(docs)
         for i, chunk in enumerate(chunks):
-            chunk.metadata["chunk_index"] = str(i)  # str for chroma safety
+            chunk.metadata["chunk_index"] = str(i)
         logger.debug("Split %d pages into %d chunks", len(docs), len(chunks))
         return chunks
 
@@ -385,24 +385,25 @@ def _build_prompt(question: str, context: str) -> str:
 Your ONLY knowledge source is the document excerpts provided below.
 Do NOT hallucinate data that is not present in the context.
 
-RULES:
+CRITICAL RULES:
 1. Base ALL answers strictly on the provided context.
-2. Show calculations step-by-step when doing arithmetic.
-3. Use tables or bullet points for clarity.
-4. If the data is insufficient, say so clearly.
-5. Be concise but thorough.
+2. When asked for totals, you MUST include EVERY transaction visible in ALL sources below.
+   Do not stop after the first source — check every [Source N] block for additional transactions.
+3. Show calculations line by line. List every item, then sum.
+4. If a transaction appears in any source block, it must be included in totals.
+5. If data is missing or unclear, say so explicitly.
+6. Never invent transactions, amounts, or dates.
 
-FINANCIAL ANALYSIS CAPABILITIES (use when data is available):
-- Daily / monthly spending breakdown
-- Cash inflow vs outflow analysis
-- Transaction frequency & patterns
-- Category-level expense analysis
-- Savings rate and net cash flow
-- Actionable, data-backed suggestions
+FINANCIAL TASKS (when data is available):
+- List every debit/credit transaction with date, description, amount
+- Calculate totals by summing every single line item — miss none
+- Cash flow = total credits minus total debits
+- Savings rate = (net cash flow / total income) × 100
+- Category breakdowns with subtotals that sum to the grand total
 
 CONTEXT FROM DOCUMENTS:
 {context}
 
 QUESTION: {question}
 
-ANSWER (be precise, cite page/source numbers when relevant):"""
+ANSWER (list every transaction you can see across ALL sources above, then calculate):"""

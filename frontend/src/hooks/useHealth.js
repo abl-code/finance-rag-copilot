@@ -15,7 +15,7 @@ export function useHealth() {
       }
     };
     check();
-    const id = setInterval(check, 15_000);
+    const id = setInterval(check, 20_000);
     return () => { mounted = false; clearInterval(id); };
   }, []);
 
