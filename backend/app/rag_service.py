@@ -43,6 +43,77 @@ _META_FILE = "doc_metadata.json"
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+import re
+
+_RUPEE_ARTIFACT_RE = re.compile(r'(?<![A-Za-z])n(?=\d)')
+
+def _clean_currency_artifacts(text: str) -> str:
+    """
+    Fixes a font-encoding artifact where the ₹ (rupee) symbol
+    is rendered/typed as a literal 'n' directly before an amount
+    (e.g. 'n75,000' -> '₹75,000', '-n450' -> '-₹450').
+    """
+    return _RUPEE_ARTIFACT_RE.sub('₹', text)
+
+
+# ── Deterministic amount parsing ──────────────────────────────────────────────
+#
+# LLMs are unreliable at summing many line items (see: hallucinated totals
+# on 14+ transaction statements). Rather than asking the model to do
+# arithmetic in free text, we parse amounts out of the retrieved chunks in
+# Python and hand it the correct totals as pre-computed facts to restate.
+
+_AMOUNT_RE = re.compile(
+    r'(?P<sign>[+-])?\s*(?:Rs\.?|₹)\s*(?P<amount>[\d,]+(?:\.\d{1,2})?)',
+    re.IGNORECASE,
+)
+
+
+def _extract_signed_amounts(text: str) -> list[float]:
+    """
+    Extract signed amounts from statement text, e.g.:
+      '+Rs. 75,000 Credit' -> +75000.0
+      '-Rs. 450 Debit'     -> -450.0
+      'Rs. 2,300  Debit'   -> -2300.0  (inferred from trailing label)
+
+    Heuristic parser tuned to statements formatted like
+    'DATE  DESCRIPTION  AMOUNT  Debit/Credit' or with explicit +/- signs.
+    Falls back to treating unsigned/unlabeled amounts as positive.
+    """
+    amounts: list[float] = []
+    for match in _AMOUNT_RE.finditer(text):
+        raw_amount = match.group("amount").replace(",", "")
+        try:
+            value = float(raw_amount)
+        except ValueError:
+            continue
+
+        sign = match.group("sign")
+        # Check a short window after the match for a Debit/Credit label,
+        # since the statement format places the type after the amount.
+        window = text[match.end(): match.end() + 15].lower()
+
+        if sign == "-" or "debit" in window:
+            value = -abs(value)
+        else:
+            value = abs(value)
+
+        amounts.append(value)
+    return amounts
+
+
+def _compute_totals(chunks: list[str]) -> dict[str, float | int]:
+    """Deterministically sum credits/debits across retrieved chunks."""
+    all_amounts = [amt for chunk in chunks for amt in _extract_signed_amounts(chunk)]
+    total_credits = sum(a for a in all_amounts if a > 0)
+    total_debits = sum(a for a in all_amounts if a < 0)
+    return {
+        "total_credits": round(total_credits, 2),
+        "total_debits": round(abs(total_debits), 2),
+        "net_cash_flow": round(total_credits + total_debits, 2),
+        "transaction_count": len(all_amounts),
+    }
+
 
 def _file_id(path: Path) -> str:
     """Deterministic ID from file content hash (first 64 KB)."""
@@ -149,6 +220,7 @@ class FinanceRAGService:
                 page_count = len(pdf.pages)
                 for page_num, page in enumerate(pdf.pages, start=1):
                     text = (page.extract_text() or "").strip()
+                    text = _clean_currency_artifacts(text)
                     if not text:
                         continue
                     docs.append(
@@ -334,6 +406,11 @@ class FinanceRAGService:
 
         context = "\n\n---\n\n".join(context_parts)
 
+        # Compute totals deterministically in Python — never trust the LLM
+        # to sum many line items correctly. These become ground-truth facts
+        # injected into the prompt below.
+        totals = _compute_totals(docs_retrieved)
+
         # Deduplicate sources
         seen: set[tuple] = set()
         unique_sources: list[SourceChunk] = []
@@ -344,7 +421,7 @@ class FinanceRAGService:
                 unique_sources.append(s)
 
         # Generate
-        prompt = _build_prompt(question, context)
+        prompt = _build_prompt(question, context, totals)
         try:
             response = self._llm.invoke(prompt)
             answer = response.content.strip()
@@ -379,31 +456,36 @@ class FinanceRAGService:
 
 # ── Prompt ────────────────────────────────────────────────────────────────────
 
-def _build_prompt(question: str, context: str) -> str:
+def _build_prompt(question: str, context: str, totals: dict[str, float | int]) -> str:
     return f"""You are a precise personal finance analyst AI assistant.
 
 Your ONLY knowledge source is the document excerpts provided below.
 Do NOT hallucinate data that is not present in the context.
 
+PRE-COMPUTED TOTALS (calculated deterministically in code — these are
+ALWAYS correct; you must use these exact figures and NEVER recompute
+or override them yourself):
+  Total Credits:  Rs. {totals['total_credits']:,.2f}
+  Total Debits:   Rs. {totals['total_debits']:,.2f}
+  Net Cash Flow:  Rs. {totals['net_cash_flow']:,.2f}
+  Transactions counted: {totals['transaction_count']}
+
 CRITICAL RULES:
 1. Base ALL answers strictly on the provided context.
-2. When asked for totals, you MUST include EVERY transaction visible in ALL sources below.
-   Do not stop after the first source — check every [Source N] block for additional transactions.
-3. Show calculations line by line. List every item, then sum.
-4. If a transaction appears in any source block, it must be included in totals.
+2. List every individual transaction you can see across ALL [Source N] blocks
+   (date, description, amount, type) — do not skip any.
+3. For TOTALS, CASH FLOW, or SAVINGS RATE questions: use ONLY the
+   pre-computed totals above. Do not add up the line items yourself —
+   restate the given figures exactly as provided.
+4. Savings rate = (Net Cash Flow / Total Credits) × 100, using the
+   pre-computed figures above.
 5. If data is missing or unclear, say so explicitly.
 6. Never invent transactions, amounts, or dates.
-
-FINANCIAL TASKS (when data is available):
-- List every debit/credit transaction with date, description, amount
-- Calculate totals by summing every single line item — miss none
-- Cash flow = total credits minus total debits
-- Savings rate = (net cash flow / total income) × 100
-- Category breakdowns with subtotals that sum to the grand total
 
 CONTEXT FROM DOCUMENTS:
 {context}
 
 QUESTION: {question}
 
-ANSWER (list every transaction you can see across ALL sources above, then calculate):"""
+ANSWER (list the individual transactions you see, then report totals
+using ONLY the pre-computed figures above — do not recalculate them):"""
